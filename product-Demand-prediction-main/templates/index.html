@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Brand Demand Forecaster</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;800&display=swap" rel="stylesheet">
+    <style>
+        :root { --primary: #6366f1; --bg: #f8fafc; --success: #10b981; --danger: #f43f5e; --dark: #0f172a; }
+        * { box-sizing: border-box; transition: all 0.2s ease; font-family: 'Plus Jakarta Sans', sans-serif; }
+        body { margin: 0; display: flex; height: 100vh; background: var(--bg); overflow: hidden; }
+        
+        #sidebar { width: 260px; background: var(--dark); color: white; padding: 30px 20px; display: flex; flex-direction: column; }
+        .nav-item { padding: 15px; border-radius: 12px; margin-bottom: 8px; color: #94a3b8; font-weight: 600; cursor: pointer; }
+        .nav-item.active { background: var(--primary); color: white; }
+        .disabled { opacity: 0.3; pointer-events: none; filter: grayscale(1); }
+
+        #main { flex: 1; padding: 40px; overflow-y: auto; scroll-behavior: smooth; }
+        .card { background: white; padding: 25px; border-radius: 20px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); border: 1px solid #e2e8f0; margin-bottom: 25px; }
+        
+        .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 25px; }
+        .kpi-box { padding: 30px; border-radius: 20px; color: white; text-align: center; }
+        .demand-box { background: linear-gradient(135deg, #6366f1, #8b5cf6); }
+        .acc-box { background: linear-gradient(135deg, #10b981, #059669); }
+        
+        select { padding: 14px; border-radius: 12px; border: 2px solid #e2e8f0; width: 400px; margin-bottom: 20px; outline: none; cursor: pointer; font-weight: 600; background: white; }
+        .upload-container { border: 3px dashed #cbd5e1; border-radius: 24px; padding: 60px; text-align: center; background: white; cursor: pointer; }
+        .upload-container:hover { border-color: var(--primary); background: #f5f3ff; }
+        h1 { font-weight: 800; color: var(--dark); }
+    </style>
+</head>
+<body>
+
+<div id="sidebar">
+    <h2 style="font-size: 1.2rem; margin-bottom:40px; background: linear-gradient(to right, #818cf8, #c084fc); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">BRAND DEMAND</h2>
+    <div class="nav-item active" id="btn-datahub" onclick="tab('datahub')">DATA HUB</div>
+    <div class="nav-item disabled" id="btn-eda" onclick="tab('eda')">EDA</div>
+    <div class="nav-item disabled" id="btn-forecasting" onclick="tab('forecasting')">FORECASTING</div>
+</div>
+
+<div id="main">
+    <div id="datahub" class="section" style="display:block;">
+        <h1>Upload Dataset</h1>
+        <div class="upload-container" onclick="document.getElementById('csvFile').click()">
+            <span style="font-size: 3rem;">📁</span>
+            <h2>Click to Select CSV File</h2>
+            <p></p>
+            <input type="file" id="csvFile" hidden onchange="handleUpload()">
+        </div>
+        <p id="upStatus" style="text-align:center; font-weight:800; margin-top:20px;"></p>
+    </div>
+
+    <div id="eda" class="section" style="display:none;">
+        <h1>Historical Trends</h1>
+        <select id="subSelEda" onchange="loadEDA()"></select>
+        <div style="display:flex; gap:20px;">
+            <div class="card" style="flex:2"><h3>Daily Sales Volume</h3><canvas id="c-daily"></canvas></div>
+            <div class="card" style="flex:1"><h3>Day of Week Share</h3><canvas id="c-weekly"></canvas></div>
+        </div>
+    </div>
+
+    <div id="forecasting" class="section" style="display:none;">
+        <h1>Demand Prediction</h1>
+        <select id="subSelFore" onchange="loadFore()"></select>
+        <div class="kpi-grid">
+            <div class="kpi-box demand-box">
+                <h2 id="disp-brand-name" style="margin:0; opacity:0.8; font-size: 0.9rem; text-transform: uppercase;">SELECTED BRAND</h2>
+                <p id="fore-total-val" style="font-size: 3.5rem; font-weight: 800; margin: 10px 0;">0</p>
+                <span>FORECASTED UNITS (NEXT 7 DAYS)</span>
+            </div>
+            <div class="kpi-box acc-box">
+                <h2 style="margin:0; opacity:0.8; font-size: 0.9rem; text-transform: uppercase;">MODEL ACCURACY</h2>
+                <p id="fore-acc-val" style="font-size: 3.5rem; font-weight: 800; margin: 10px 0;">0%</p>
+                <span></span>
+            </div>
+        </div>
+        <div class="card"><h3>History & Forecast Curve</h3><canvas id="c-fore"></canvas></div>
+    </div>
+</div>
+
+<script>
+    let charts = {};
+    Chart.register(ChartDataLabels);
+
+    function tab(id) {
+        document.querySelectorAll('.section').forEach(s => s.style.display = 'none');
+        document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+        document.getElementById(id).style.display = 'block';
+        document.getElementById('btn-' + id).classList.add('active');
+    }
+
+    async function handleUpload() {
+        const fileInput = document.getElementById('csvFile');
+        const status = document.getElementById('upStatus');
+        const fd = new FormData(); 
+        fd.append('file', fileInput.files[0]);
+        
+        status.innerText = "Analyzing Subcategories...";
+        status.style.color = "var(--primary)";
+
+        const res = await fetch('/upload', {method:'POST', body:fd});
+        const data = await res.json();
+        
+        if(res.ok) {
+            status.innerText = "✓ " + data.message;
+            status.style.color = "var(--success)";
+            const opts = data.subcategories.map(s => `<option value="${s}">${s}</option>`).join('');
+            document.getElementById('subSelEda').innerHTML = opts;
+            document.getElementById('subSelFore').innerHTML = opts;
+            document.querySelectorAll('.nav-item').forEach(i => i.classList.remove('disabled'));
+            loadEDA(); // Init first load
+            loadFore(); // Init first load
+        } else {
+            status.innerText = "× Error: " + data.error;
+            status.style.color = "var(--danger)";
+        }
+    }
+
+    async function loadEDA() {
+        const sub = document.getElementById('subSelEda').value;
+        if(!sub) return;
+        const res = await fetch(`/eda_data/${encodeURIComponent(sub)}`);
+        const d = await res.json();
+        
+        if(charts.d) charts.d.destroy();
+        charts.d = new Chart(document.getElementById('c-daily'), {
+            type:'bar', data: { labels: d.daily.map(x=>x.Date), datasets:[{label:'Sales', data:d.daily.map(x=>x.Quantity), backgroundColor:'#6366f1', borderRadius:6}] },
+            options: { plugins: { datalabels: { display: false } } }
+        });
+
+        if(charts.w) charts.w.destroy();
+        charts.w = new Chart(document.getElementById('c-weekly'), {
+            type:'pie', data: { labels: Object.keys(d.weekly), datasets:[{data: Object.values(d.weekly), backgroundColor:['#6366f1','#10b981','#f59e0b','#f43f5e','#8b5cf6','#ec4899','#64748b']}] },
+            options: { plugins: { datalabels: { display:true, color:'#fff', font:{weight:'bold'}, formatter:(v,c)=>v===0?'':c.chart.data.labels[c.dataIndex] } } }
+        });
+    }
+
+    async function loadFore() {
+        const sub = document.getElementById('subSelFore').value;
+        if(!sub) return;
+        const res = await fetch(`/forecast_data/${encodeURIComponent(sub)}`);
+        const d = await res.json();
+
+        document.getElementById('disp-brand-name').innerText = sub;
+        document.getElementById('fore-total-val').innerText = d.total_7d.toLocaleString();
+        document.getElementById('fore-acc-val').innerText = d.accuracy + "%";
+
+        const lastHist = d.historical[d.historical.length - 1];
+        const bridgedFore = [lastHist, ...d.forecast];
+
+        if(charts.f) charts.f.destroy();
+        charts.f = new Chart(document.getElementById('c-fore'), {
+            type:'line',
+            data: { 
+                datasets: [
+                    { 
+                        label:'Historical Data', data: d.historical, borderColor:'#6366f1', 
+                        backgroundColor:'rgba(99,102,241,0.1)', fill: true, tension: 0.4, pointRadius: 0 
+                    },
+                    { 
+                        label:'AI Forecast', data: bridgedFore, borderColor:'#f43f5e', 
+                        borderDash: [5, 5], tension: 0.4, pointRadius: 4, pointBackgroundColor:'#f43f5e'
+                    }
+                ]
+            },
+            options: { 
+                plugins: { datalabels: { display: false } },
+                scales: { 
+                    x: { type: 'category', grid: { display: false } },
+                    y: { beginAtZero: true, grid: { color: '#f1f5f9' } }
+                }
+            }
+        });
+    }
+</script>
+</body>
+</html>
